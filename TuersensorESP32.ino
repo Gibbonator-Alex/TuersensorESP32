@@ -12,7 +12,13 @@ constexpr gpio_num_t sensorPin = GPIO_NUM_0;
 // ========================
 // CONSTANTS
 // ========================
-const int CONNECT_TIMEOUT = 5000;
+constexpr int STATUS_INTERVAL = 1800;
+constexpr int CONNECT_TIMEOUT = 5000;
+constexpr char* ntpServer = "pool.ntp.org";
+constexpr long  gmtOffsetSec = 3600;
+constexpr int   daylightOffsetSec = 3600;
+
+RTC_DATA_ATTR time_t nextStatusTime = 0;
 
 // ========================
 // WiFi & MQTT
@@ -25,33 +31,53 @@ PubSubClient client(espClient);
 // SETUP
 // ========================
 void setup() {
-  delay(500);
+  pinMode(sensorPin, INPUT);
+
+  esp_sleep_wakeup_cause_t wakeupReason = esp_sleep_get_wakeup_cause();
   
   ensureWiFiConnected();
   client.setServer(mqtt_broker, mqtt_port);
   ensureMqttConnected();
 
-  configTime(3600, 3600, "pool.ntp.org");
+  time_t now;
+  time(&now);
 
-  pinMode(sensorPin, INPUT_PULLUP);
-  int sensorState = digitalRead(sensorPin);
+  configTime(gmtOffsetSec, daylightOffsetSec, ntpServer);
 
-  char msg[128];
-  createMsg(sensorState, msg, sizeof(msg));
-
-  publish(TOPIC_OPEN_CLOSED, msg);
-
-  delay(500);
-
-  while(digitalRead(sensorPin) == HIGH) {
-    delay(200);
+  if (nextStatusTime == 0) {
+    nextStatusTime = now + STATUS_INTERVAL;
   }
 
-  createMsg(0, msg, sizeof(msg));
-  publish(TOPIC_OPEN_CLOSED, msg);
-  
+  if(wakeupReason == ESP_SLEEP_WAKEUP_GPIO)
+  {
+    pinMode(sensorPin, INPUT_PULLUP);
+    int sensorState = digitalRead(sensorPin); 
+    
+    char msg[128];
+    createSensorMsg(sensorState, msg, sizeof(msg));
+    publish(PUB_TOPIC_OPEN_CLOSED, msg);
+
+    delay(500);
+
+    while(digitalRead(sensorPin) == HIGH) {
+      delay(200);
+    }
+    
+    createSensorMsg(0, msg, sizeof(msg));
+    publish(PUB_TOPIC_OPEN_CLOSED, msg);  
+  }
+
+  if (now >= nextStatusTime) {
+    char statusMsg[128];
+    createStatusMsg(statusMsg, sizeof(statusMsg));
+    publish(PUB_TOPIC_STATE, statusMsg);
+
+    nextStatusTime = now + STATUS_INTERVAL;
+  }
+
   delay(500);
-  
+
+  esp_sleep_enable_timer_wakeup( STATUS_INTERVAL * 1000000ULL );
   esp_deep_sleep_enable_gpio_wakeup(1 << sensorPin, ESP_GPIO_WAKEUP_GPIO_HIGH);
   esp_deep_sleep_start();
 }
@@ -59,30 +85,31 @@ void setup() {
 // ========================
 // LOOP
 // ========================
-void loop() {
-  // put your main code here, to run repeatedly:
-}
+void loop() {}
 
 // ========================
 // FUNCTIONS
 // ========================
-void ensureWiFiConnected(){
-  if(WiFi.status() != WL_CONNECTED){
-    WiFi.begin(ssid, password);
-    unsigned long startAttemptTime = millis();
-    while(WiFi.status() != WL_CONNECTED && millis() - startAttemptTime < CONNECT_TIMEOUT){
-      delay(250);
-    }
+void ensureWiFiConnected() {
+  if (WiFi.status() == WL_CONNECTED) return;
+
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.begin(ssid, password);
+
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < CONNECT_TIMEOUT) {
+    delay(50);
   }
 }
 
 void ensureMqttConnected(){
   if(!client.connected()){
-    String client_id = "esp32-client-" + String(WiFi.macAddress());
+    String client_id = "esp32-doorSensor-client-" + String(WiFi.macAddress());
     
     unsigned long startAttemptTime = millis();
     while(!client.connect(client_id.c_str()) && millis() - startAttemptTime < CONNECT_TIMEOUT){
-      delay(250); 
+      delay(50); 
     }
   }
 }
@@ -94,7 +121,7 @@ void publish(const char* topic, const char* msg)
   client.publish(topic, msg);
 }
 
-void createMsg(int sensorState, char* out, size_t outSize)
+void createSensorMsg(int sensorState, char* out, size_t outSize)
 {
   char timeStr[32];
   struct tm timeinfo;
@@ -105,7 +132,7 @@ void createMsg(int sensorState, char* out, size_t outSize)
     snprintf(
       out,
       outSize,
-      "open: %s, time: %s",
+      "{\"open\": \"%s\", \"time\": \"%s\"}",
       (sensorState == HIGH) ? "true" : "false",
       timeStr
     );
@@ -113,8 +140,29 @@ void createMsg(int sensorState, char* out, size_t outSize)
     snprintf(
       out,
       outSize,
-      "open: %s, time: unknown",
+      "{\"open\": \"%s\", \"time\": \"unkown\"}",
       (sensorState == HIGH) ? "true" : "false"
     );
   }
+}
+
+void createStatusMsg(char *out, size_t outSize)
+{
+  char timeStr[32];
+  struct tm timeinfo;
+
+  if (!getLocalTime(&timeinfo)) return;
+
+  time_t currentTime = mktime(&timeinfo);
+  time_t nextUpdateTime = currentTime + STATUS_INTERVAL;
+  struct tm nextTimeinfo;
+  localtime_r(&nextUpdateTime, &nextTimeinfo);
+  
+  strftime(timeStr, sizeof(timeStr), "%Y-%m-%d %H:%M:%S", &nextTimeinfo);
+  snprintf(
+    out,
+    outSize,
+    "{ \"online\": \"true\", \"nextUpdate\": \"%s\" }",
+    timeStr
+  );
 }
