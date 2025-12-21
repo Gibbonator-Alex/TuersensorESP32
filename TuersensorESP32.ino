@@ -34,17 +34,22 @@ void setup() {
   pinMode(sensorPin, INPUT);
 
   esp_sleep_wakeup_cause_t wakeupReason = esp_sleep_get_wakeup_cause();
-  
+
   ensureWiFiConnected();
   client.setServer(mqtt_broker, mqtt_port);
   ensureMqttConnected();
 
+  configTime(gmtOffsetSec, daylightOffsetSec, ntpServer);
+  delay(200);
+
   time_t now;
   time(&now);
 
-  configTime(gmtOffsetSec, daylightOffsetSec, ntpServer);
-
   if (nextStatusTime == 0) {
+    char statusMsg[128];
+    createStatusMsg(statusMsg, sizeof(statusMsg));
+    publish(PUB_TOPIC_STATE, statusMsg, true);
+    
     nextStatusTime = now + STATUS_INTERVAL;
   }
 
@@ -55,7 +60,7 @@ void setup() {
     
     char msg[128];
     createSensorMsg(sensorState, msg, sizeof(msg));
-    publish(PUB_TOPIC_OPEN_CLOSED, msg);
+    publish(PUB_TOPIC_OPEN_CLOSED, msg, false);
 
     delay(500);
 
@@ -64,19 +69,19 @@ void setup() {
     }
     
     createSensorMsg(0, msg, sizeof(msg));
-    publish(PUB_TOPIC_OPEN_CLOSED, msg);  
+    publish(PUB_TOPIC_OPEN_CLOSED, msg, false);  
   }
 
+  time(&now);
   if (now >= nextStatusTime) {
     char statusMsg[128];
     createStatusMsg(statusMsg, sizeof(statusMsg));
-    publish(PUB_TOPIC_STATE, statusMsg);
+    publish(PUB_TOPIC_STATE, statusMsg, true);
 
     nextStatusTime = now + STATUS_INTERVAL;
   }
 
   delay(500);
-
   esp_sleep_enable_timer_wakeup( STATUS_INTERVAL * 1000000ULL );
   esp_deep_sleep_enable_gpio_wakeup(1 << sensorPin, ESP_GPIO_WAKEUP_GPIO_HIGH);
   esp_deep_sleep_start();
@@ -114,11 +119,12 @@ void ensureMqttConnected(){
   }
 }
 
-void publish(const char* topic, const char* msg)
+void publish(const char* topic, const char* msg, const bool &retain)
 {
   if (!client.connected()) return;
-  
-  client.publish(topic, msg);
+
+  size_t length = strlen(msg);
+  client.publish(topic, (const uint8_t*)msg, length, retain);
 }
 
 void createSensorMsg(int sensorState, char* out, size_t outSize)
@@ -132,7 +138,7 @@ void createSensorMsg(int sensorState, char* out, size_t outSize)
     snprintf(
       out,
       outSize,
-      "{\"open\": \"%s\", \"time\": \"%s\"}",
+      "{\"open\": %s, \"time\": \"%s\"}",
       (sensorState == HIGH) ? "true" : "false",
       timeStr
     );
@@ -140,7 +146,7 @@ void createSensorMsg(int sensorState, char* out, size_t outSize)
     snprintf(
       out,
       outSize,
-      "{\"open\": \"%s\", \"time\": \"unkown\"}",
+      "{\"open\": %s, \"time\": \"unkown\"}",
       (sensorState == HIGH) ? "true" : "false"
     );
   }
@@ -162,7 +168,7 @@ void createStatusMsg(char *out, size_t outSize)
   snprintf(
     out,
     outSize,
-    "{ \"online\": \"true\", \"nextUpdate\": \"%s\" }",
+    "{ \"online\": true, \"nextUpdate\": \"%s\" }",
     timeStr
   );
 }
