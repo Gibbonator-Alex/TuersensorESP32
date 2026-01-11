@@ -12,7 +12,7 @@ constexpr gpio_num_t sensorPin = GPIO_NUM_0;
 // ========================
 // CONSTANTS
 // ========================
-constexpr int STATUS_INTERVAL = 1800;
+constexpr int STATUS_INTERVAL = 10800;
 constexpr int CONNECT_TIMEOUT = 5000;
 constexpr char* ntpServer = "pool.ntp.org";
 constexpr long  gmtOffsetSec = 3600;
@@ -81,7 +81,13 @@ void setup() {
     nextStatusTime = now + STATUS_INTERVAL;
   }
 
+  client.disconnect();
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+  btStop();
+
   delay(500);
+  
   esp_sleep_enable_timer_wakeup( STATUS_INTERVAL * 1000000ULL );
   esp_deep_sleep_enable_gpio_wakeup(1 << sensorPin, ESP_GPIO_WAKEUP_GPIO_HIGH);
   esp_deep_sleep_start();
@@ -99,7 +105,7 @@ void ensureWiFiConnected() {
   if (WiFi.status() == WL_CONNECTED) return;
 
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
+  WiFi.setSleep(true);
   WiFi.begin(ssid, password);
 
   unsigned long start = millis();
